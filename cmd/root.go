@@ -40,6 +40,7 @@ var version = "dev"
 var ownFlags = map[string]bool{
 	"editor":     true,
 	"processor":  true,
+	"null":       true,
 	"createdirs": true,
 	"cleandirs":  true,
 	"version":    true,
@@ -87,14 +88,14 @@ Examples:
 		case modeStdin:
 			return runStdin(cmd)
 		case modeEditor:
-			files, err := collectFiles()
+			files, err := collectFiles(cmd)
 			if err != nil {
 				return err
 			}
 
 			return runEditor(cmd, files)
 		case modeProcessor:
-			files, err := collectFiles()
+			files, err := collectFiles(cmd)
 			if err != nil {
 				return err
 			}
@@ -129,6 +130,7 @@ func init() {
 	// bulk-rename flags
 	flags.StringP("editor", "e", "", "use editor, default: $EDITOR")
 	flags.BoolP("processor", "p", false, "use processor")
+	flags.BoolP("null", "0", false, "read NUL-separated names from stdin (as from find -print0)")
 	flags.Bool("createdirs", false, "create missing directories")
 	flags.Bool("cleandirs", false, "cleanup directories that became empty in the process")
 
@@ -203,8 +205,17 @@ func isPiped(f *os.File) bool {
 
 // collectFiles returns the files that should be renamed. Either they come
 // from stdin or, if there is no pipe, from the current directory.
-func collectFiles() ([]string, error) {
+func collectFiles(cmd *cobra.Command) ([]string, error) {
 	if isPiped(os.Stdin) {
+		null, err := cmd.Flags().GetBool("null")
+		if err != nil {
+			return nil, err
+		}
+
+		if null {
+			return readNull(os.Stdin)
+		}
+
 		return readLines(os.Stdin)
 	}
 
@@ -236,6 +247,31 @@ func readLines(r io.Reader) ([]string, error) {
 	return lines, nil
 }
 
+// readNull reads NUL-separated names, the format find -print0 produces.
+//
+// Nothing but the separator itself is ever interpreted, so every name is
+// taken exactly as written.
+func readNull(r io.Reader) ([]string, error) {
+	names := []string{}
+
+	br := bufio.NewReader(r)
+
+	for {
+		name, err := br.ReadString(0)
+		if name = strings.TrimSuffix(name, "\x00"); name != "" {
+			names = append(names, name)
+		}
+
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return names, nil
+			}
+
+			return nil, err
+		}
+	}
+}
+
 // listDir lists a directory.
 //
 // This used to shell out to ls and parse the output, which broke on names
@@ -254,15 +290,22 @@ func listDir(dir string) ([]string, error) {
 	return names, nil
 }
 
-// runStdin reads "src<TAB>dest" pairs.
+// runStdin reads rename pairs from stdin: "src<TAB>dest" per line, or, with
+// --null, NUL-separated names in src,dest order.
 //
-// Lines we cannot make sense of are skipped instead of aborting the whole
-// run, one bad line should not throw away the other 900 renames.
-//
-// TODO the format is still ambiguous. "a b" is read as a pair, but it could
-// also be a single file called "a b". NUL separated names, like the ones
-// "find -print0" produces, cannot be ambiguous.
+// Lines we cannot make sense of are skipped with a warning instead of
+// aborting the whole run, one bad line should not throw away the other 900
+// renames.
 func runStdin(cmd *cobra.Command) error {
+	null, err := cmd.Flags().GetBool("null")
+	if err != nil {
+		return err
+	}
+
+	if null {
+		return pairsFromNull(cmd)
+	}
+
 	lines, err := readLines(os.Stdin)
 	if err != nil {
 		return err
@@ -273,6 +316,7 @@ func runStdin(cmd *cobra.Command) error {
 	for _, line := range lines {
 		src, dest, ok := parsePair(line)
 		if !ok {
+			fmt.Fprintf(os.Stderr, "bulk-rename: skipping %q: not a src<TAB>dest pair\n", line)
 			continue
 		}
 
@@ -282,19 +326,39 @@ func runStdin(cmd *cobra.Command) error {
 	return applyMoves(cmd, moves)
 }
 
+// pairsFromNull reads NUL-separated names, alternating source and
+// destination.
+func pairsFromNull(cmd *cobra.Command) error {
+	names, err := readNull(os.Stdin)
+	if err != nil {
+		return err
+	}
+
+	if len(names)%2 != 0 {
+		return fmt.Errorf("NUL-separated input needs pairs, got %d names", len(names))
+	}
+
+	moves := make([]rename.Move, 0, len(names)/2)
+
+	for i := 0; i < len(names); i += 2 {
+		moves = append(moves, rename.Move{From: names[i], To: names[i+1]})
+	}
+
+	return applyMoves(cmd, moves)
+}
+
 // parsePair splits a line into source and destination.
+//
+// The separator is a single tab. Guessing anything beyond that would
+// silently split names that happen to contain the guessed separator, so a
+// line without a proper pair is reported instead.
 func parsePair(line string) (src, dest string, ok bool) {
-	if src, dest, found := strings.Cut(line, "\t"); found {
-		return src, dest, true
+	src, dest, found := strings.Cut(line, "\t")
+	if !found || src == "" || dest == "" {
+		return "", "", false
 	}
 
-	// fallback to whitespace, but only when there is no other way to read it
-	fields := strings.Fields(line)
-	if len(fields) == 2 {
-		return fields[0], fields[1], true
-	}
-
-	return "", "", false
+	return src, dest, true
 }
 
 // runEditor opens an editor with the list of files and uses whatever comes
