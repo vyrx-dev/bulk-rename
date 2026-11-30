@@ -301,10 +301,8 @@ func createParentDirs(dest string) error {
 }
 
 // pruneEmptyDirs removes the directories that became empty because their
-// last file was moved away.
-//
-// The walk stops at the working directory, so nothing outside of the tree
-// the user is working in can be removed.
+// last file was moved away. It never walks above the working directory, so
+// nothing outside the tree the user is working in can disappear.
 func pruneEmptyDirs(src, dest string) error {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -316,13 +314,7 @@ func pruneEmptyDirs(src, dest string) error {
 		return err
 	}
 
-	dir := filepath.Dir(src)
-
-	for {
-		if dir == "." || dir == string(filepath.Separator) {
-			return nil
-		}
-
+	for dir := filepath.Dir(src); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
 		abs, err := filepath.Abs(dir)
 		if err != nil {
 			return err
@@ -346,7 +338,7 @@ func pruneEmptyDirs(src, dest string) error {
 		if err := os.Remove(dir); err != nil {
 			return nil
 		}
-
-		dir = filepath.Dir(dir)
 	}
+
+	return nil
 }

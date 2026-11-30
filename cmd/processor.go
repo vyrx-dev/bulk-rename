@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -32,10 +31,8 @@ func splitProcessorArgs(args []string) (rest, proc []string) {
 			}
 
 			name, next = args[i+1], i+2
-			rest = append([]string{}, args[:i+1]...)
 		case strings.HasPrefix(arg, "--processor="):
 			name, next = strings.TrimPrefix(arg, "--processor="), i+1
-			rest = append([]string{}, args[:i+1]...)
 		default:
 			continue
 		}
@@ -44,8 +41,9 @@ func splitProcessorArgs(args []string) (rest, proc []string) {
 			continue
 		}
 
-		rest = append(rest, name)
-
+		// the flag stays in the rest, the name as a positional; whatever
+		// follows the name is the processor's own command line
+		rest = append(append([]string{}, args[:i+1]...), name)
 		proc = append([]string{name}, args[next:]...)
 
 		// a "--" right behind the name was only there to shield the
@@ -79,38 +77,13 @@ func runProcessor(cmd *cobra.Command, files []string, proc []string) error {
 
 	child := exec.Command(proc[0], proc[1:]...)
 
-	stdin, err := child.StdinPipe()
-	if err != nil {
-		return err
-	}
-
-	stdout, err := child.StdoutPipe()
-	if err != nil {
-		return err
-	}
-
-	// the processor's stderr goes to our stderr: it must never be mistaken
-	// for a file name
+	// one name per line in, the new names one per line out; stderr goes
+	// to ours, it must never be mistaken for a name
+	child.Stdin = strings.NewReader(strings.Join(files, "\n") + "\n")
 	child.Stderr = os.Stderr
 
-	if err := child.Start(); err != nil {
-		return err
-	}
-
-	go func() {
-		defer stdin.Close()
-
-		for _, f := range files {
-			fmt.Fprintln(stdin, f)
-		}
-	}()
-
-	out, err := io.ReadAll(stdout)
+	out, err := child.Output()
 	if err != nil {
-		return err
-	}
-
-	if err := child.Wait(); err != nil {
 		return err
 	}
 
