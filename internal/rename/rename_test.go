@@ -169,6 +169,11 @@ func TestBuildErrors(t *testing.T) {
 			moves:   []Move{{From: "d", To: "e"}, {From: "d/f", To: "g"}},
 			wantErr: "is inside",
 		},
+		{
+			name:    "a destination inside another source",
+			moves:   []Move{{From: "d", To: "e"}, {From: "x", To: "d/f"}},
+			wantErr: "is inside",
+		},
 	}
 
 	for _, tt := range tests {

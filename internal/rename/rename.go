@@ -187,10 +187,10 @@ func validate(moves []Move) ([]Move, error) {
 	return active, nil
 }
 
-// checkOverlaps refuses batches whose paths sit inside each other's
-// sources. Move the directory first and the inner rename has nothing left
-// to move; move the inner file first and the batch half-applies. There is
-// no order that works, so don't guess at one.
+// checkOverlaps refuses batches where one path sits inside another path
+// that is renamed. Move the directory first and the inner rename has
+// nothing left to move; move the inner path first and the batch
+// half-applies. There is no order that works, so don't guess at one.
 func checkOverlaps(active []Move) error {
 	sources := make(map[string]bool, len(active))
 	for _, m := range active {
@@ -201,6 +201,14 @@ func checkOverlaps(active []Move) error {
 		for dir := filepath.Dir(filepath.Clean(m.From)); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
 			if sources[dir] {
 				return fmt.Errorf("rename: %q is inside %q, which is renamed too; split the batch", m.From, dir)
+			}
+		}
+
+		// the same goes for a destination under a renamed source: it would
+		// ride along with that rename, or find its parent gone underneath it
+		for dir := filepath.Dir(filepath.Clean(m.To)); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+			if sources[dir] {
+				return fmt.Errorf("rename: %q is inside %q, which is renamed too; split the batch", m.To, dir)
 			}
 		}
 	}
