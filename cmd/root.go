@@ -544,6 +544,13 @@ func runPassthrough(cmd *cobra.Command) error {
 
 // applyMoves asks the planner for a safe order and then executes it.
 func applyMoves(cmd *cobra.Command, moves []rename.Move) error {
+	// -t moves all operands into a directory, so in a bulk run it would
+	// move both ends of every pair instead of renaming. -T, which means
+	// plain pair semantics, stays allowed.
+	if cmd.Flags().Changed("target-directory") {
+		return errors.New("--target-directory is not supported for bulk renames")
+	}
+
 	plan, err := rename.Build(moves, tempName)
 	if err != nil {
 		return err

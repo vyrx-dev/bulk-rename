@@ -326,6 +326,26 @@ func TestStdinNullNeedsPairs(t *testing.T) {
 	}
 }
 
+func TestTargetDirectoryIsRejectedInBulkMode(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	if err := os.WriteFile("a.txt", []byte("A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pipedStdin(t, "a.txt\tb.txt\n")
+
+	err := run(t, "-t", "destdir")
+	if err == nil || !strings.Contains(err.Error(), "not supported") {
+		t.Errorf("run() = %v, want an error that -t is not supported", err)
+	}
+
+	if _, err := os.Stat("destdir"); !os.IsNotExist(err) {
+		t.Error("a rejected bulk run must not move anything")
+	}
+}
+
 func TestStdinSkipsBadLines(t *testing.T) {
 	dir := t.TempDir()
 	chdir(t, dir)
