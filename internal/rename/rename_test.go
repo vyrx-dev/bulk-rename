@@ -92,6 +92,23 @@ func TestBuild(t *testing.T) {
 			}},
 		},
 		{
+			name: "two cycles park one file each",
+			moves: []Move{
+				{From: "a.txt", To: "b.txt"},
+				{From: "b.txt", To: "a.txt"},
+				{From: "c.txt", To: "d.txt"},
+				{From: "d.txt", To: "c.txt"},
+			},
+			want: Plan{Parks: 2, Moves: []Move{
+				{From: "a.txt", To: "a.txt.tmp"},
+				{From: "c.txt", To: "c.txt.tmp"},
+				{From: "b.txt", To: "a.txt"},
+				{From: "a.txt.tmp", To: "b.txt"},
+				{From: "d.txt", To: "c.txt"},
+				{From: "c.txt.tmp", To: "d.txt"},
+			}},
+		},
+		{
 			name: "an unrelated rename is left alone",
 			moves: []Move{
 				{From: "a.txt", To: "b.txt"},

@@ -225,3 +225,56 @@ func TestDryRun(t *testing.T) {
 		}
 	}
 }
+
+func TestBulkCreateDirs(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	if err := os.WriteFile("a.txt", []byte("A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pipedStdin(t, "a.txt\tmissing/deep/b.txt\n")
+
+	if err := run(t, "--createdirs"); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	if _, err := os.Stat("missing/deep/b.txt"); err != nil {
+		t.Errorf("missing/deep/b.txt: %v", err)
+	}
+}
+
+func TestDryRunHasNoSideEffects(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	if err := os.MkdirAll("d", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile("d/f", []byte("F"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout := capturedStdout(t)
+
+	pipedStdin(t, "d/f\tmissing/x\n")
+
+	if err := run(t, "--dry-run", "--createdirs", "--cleandirs"); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	if !strings.Contains(stdout(), "mv -- d/f missing/x") {
+		t.Errorf("no mv line printed")
+	}
+
+	// nothing created and nothing pruned
+	if _, err := os.Stat("missing"); !os.IsNotExist(err) {
+		t.Error("a dry run created a directory")
+	}
+
+	if _, err := os.Stat("d/f"); err != nil {
+		t.Error("a dry run moved a file")
+	}
+}

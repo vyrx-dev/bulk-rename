@@ -152,10 +152,6 @@ func (m *mover) mv(args ...string) error {
 
 // move moves src to dest, creating missing directories on the way.
 func (m *mover) move(src, dest string) error {
-	if src == dest {
-		return nil
-	}
-
 	if m.createDirs && !m.dryRun {
 		if err := createParentDirs(dest); err != nil {
 			return err
