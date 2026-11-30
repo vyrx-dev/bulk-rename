@@ -1,6 +1,8 @@
 package rename
 
 import (
+	"math/rand"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -80,6 +82,24 @@ func TestBuild(t *testing.T) {
 			},
 		},
 		{
+			name:  "a rename spelled differently on both sides is a no-op",
+			moves: []Move{{From: "a.txt", To: "./a.txt"}},
+			want:  Plan{},
+		},
+		{
+			name: "an aliased swap is still a swap",
+			moves: []Move{
+				{From: "a.txt", To: "b.txt"},
+				{From: "./b.txt", To: "a.txt"},
+			},
+			want: Plan{
+				{From: "a.txt", To: "a.txt.tmp"},
+				{From: "./b.txt", To: "./b.txt.tmp"},
+				{From: "a.txt.tmp", To: "b.txt"},
+				{From: "./b.txt.tmp", To: "a.txt"},
+			},
+		},
+		{
 			name: "an unrelated rename is left alone",
 			moves: []Move{
 				{From: "a.txt", To: "b.txt"},
@@ -143,6 +163,21 @@ func TestBuildErrors(t *testing.T) {
 			moves:   []Move{{From: "a.txt", To: "b.txt"}, {From: "c.txt", To: "b.txt"}},
 			wantErr: "destination of more than one rename",
 		},
+		{
+			name:    "same source twice under different spellings",
+			moves:   []Move{{From: "a.txt", To: "b.txt"}, {From: "./a.txt", To: "c.txt"}},
+			wantErr: "renamed more than once",
+		},
+		{
+			name:    "same destination twice under different spellings",
+			moves:   []Move{{From: "a.txt", To: "b.txt"}, {From: "c.txt", To: "./b.txt"}},
+			wantErr: "destination of more than one rename",
+		},
+		{
+			name:    "a source inside another source",
+			moves:   []Move{{From: "d", To: "e"}, {From: "d/f", To: "g"}},
+			wantErr: "is inside",
+		},
 	}
 
 	for _, tt := range tests {
@@ -159,43 +194,92 @@ func TestBuildErrors(t *testing.T) {
 	}
 }
 
-// TestPlanIsSafe walks the produced plan and checks that no move ever
-// overwrites a file that a later move still needs.
+// TestBuildKeepsEveryFile simulates running each plan and checks the
+// property the whole package exists for: every file a rename takes away is
+// delivered at its requested destination, no matter how the paths are
+// spelled and how the renames interlock.
 //
-// This is the property the whole package exists for, so it is worth testing
-// on top of the table above.
-func TestPlanIsSafe(t *testing.T) {
-	moves := []Move{
-		{From: "a.txt", To: "b.txt"},
-		{From: "b.txt", To: "c.txt"},
-		{From: "c.txt", To: "a.txt"},
-		{From: "d.txt", To: "e.txt"},
-	}
-
+// A batch that Build rejects is skipped; the table above covers rejections.
+func TestBuildKeepsEveryFile(t *testing.T) {
 	newTempName := func(original string) string {
 		return original + ".tmp"
 	}
 
-	plan, err := Build(moves, newTempName)
-	if err != nil {
-		t.Fatalf("Build() returned an unexpected error: %v", err)
+	batches := [][]Move{
+		{{From: "a", To: "b"}, {From: "b", To: "a"}},
+		{{From: "a", To: "b"}, {From: "./b", To: "a"}},
+		{{From: "a", To: "b"}, {From: "b", To: "c"}, {From: "c", To: "a"}},
+		{{From: "a", To: "b"}, {From: "b", To: "c"}, {From: "d", To: "e"}},
+		{{From: "a", To: "./b"}, {From: "dir/../b", To: "c"}},
+		{{From: "a", To: "x/1"}, {From: "b", To: "x/2"}, {From: "c", To: "x/3"}},
 	}
 
-	// names holds every name that is currently taken. We start with the
-	// original files and update it as the plan runs.
-	names := map[string]bool{
-		"a.txt": true,
-		"b.txt": true,
-		"c.txt": true,
-		"d.txt": true,
-	}
+	// random batches from a pool of aliased spellings, so the walk also
+	// covers combinations nobody thought of when writing the table above
+	rnd := rand.New(rand.NewSource(7))
+	pool := []string{"a", "b", "c", "./a", "b/../c", "d/x", "d/y", "./d/x", "d/x/../x", "e"}
 
-	for i, m := range plan {
-		if names[m.To] {
-			t.Errorf("move %d (%q -> %q) overwrites a file that is still needed", i, m.From, m.To)
+	for i := 0; i < 200; i++ {
+		batch := []Move{}
+		seenFrom := map[string]bool{}
+		seenTo := map[string]bool{}
+
+		for len(batch) < 2+rnd.Intn(6) {
+			from, to := pool[rnd.Intn(len(pool))], pool[rnd.Intn(len(pool))]
+			src, dst := filepath.Clean(from), filepath.Clean(to)
+
+			if src == dst || seenFrom[src] || seenTo[dst] {
+				continue
+			}
+
+			seenFrom[src] = true
+			seenTo[dst] = true
+			batch = append(batch, Move{From: from, To: to})
 		}
 
-		delete(names, m.From)
-		names[m.To] = true
+		batches = append(batches, batch)
+	}
+
+	for _, batch := range batches {
+		plan, err := Build(batch, newTempName)
+		if err != nil {
+			continue
+		}
+
+		// the simulated directory: one entry per file, holding the name
+		// the file started under
+		fs := map[string]string{}
+		for _, m := range batch {
+			fs[filepath.Clean(m.From)] = m.From
+		}
+
+		for _, step := range plan {
+			src, dst := filepath.Clean(step.From), filepath.Clean(step.To)
+
+			content, ok := fs[src]
+			if !ok {
+				t.Fatalf("the plan moves %q, which does not exist at that point\nbatch: %v\nplan:  %v", step.From, batch, plan)
+			}
+
+			if _, exists := fs[dst]; exists {
+				t.Fatalf("the plan overwrites %q, which is still there\nbatch: %v\nplan:  %v", step.To, batch, plan)
+			}
+
+			delete(fs, src)
+			fs[dst] = content
+		}
+
+		// every file that was asked to move must have arrived somewhere,
+		// carrying its own content
+		for _, m := range batch {
+			if filepath.Clean(m.From) == filepath.Clean(m.To) {
+				continue
+			}
+
+			if got := fs[filepath.Clean(m.To)]; got != m.From {
+				t.Errorf("after the plan %q holds %q, want the content of %q\nbatch: %v\nplan:  %v",
+					m.To, got, m.From, batch, plan)
+			}
+		}
 	}
 }

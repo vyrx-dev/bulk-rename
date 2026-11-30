@@ -62,6 +62,10 @@ func Build(moves []Move, newTempName func(original string) string) (Plan, error)
 		return nil, err
 	}
 
+	if err := checkOverlaps(active); err != nil {
+		return nil, err
+	}
+
 	if len(active) == 0 {
 		return Plan{}, nil
 	}
@@ -69,9 +73,13 @@ func Build(moves []Move, newTempName func(original string) string) (Plan, error)
 	// fromIndex maps a source path to the index of the move that owns it.
 	// It is the backbone of the whole algorithm: it lets us answer the
 	// question "who currently holds this name?".
+	//
+	// Paths are compared in their cleaned form. "b.txt", "./b.txt" and
+	// "dir/../b.txt" all name the same file, and treating them as different
+	// ones would break the ordering.
 	fromIndex := make(map[string]int, len(active))
 	for i, m := range active {
-		fromIndex[m.From] = i
+		fromIndex[filepath.Clean(m.From)] = i
 	}
 
 	// A move is "blocked" when its source file holds a name that another
@@ -79,7 +87,7 @@ func Build(moves []Move, newTempName func(original string) string) (Plan, error)
 	// of the way first.
 	blocked := make([]bool, len(active))
 	for _, m := range active {
-		if owner, ok := fromIndex[m.To]; ok {
+		if owner, ok := fromIndex[filepath.Clean(m.To)]; ok {
 			blocked[owner] = true
 		}
 	}
@@ -115,6 +123,9 @@ func Build(moves []Move, newTempName func(original string) string) (Plan, error)
 }
 
 // validate drops no-op moves and rejects requests that cannot be expressed.
+//
+// Two spellings of the same path are the same path: "./a.txt" and "a.txt"
+// are one source, not two.
 func validate(moves []Move) ([]Move, error) {
 	active := make([]Move, 0, len(moves))
 
@@ -126,28 +137,53 @@ func validate(moves []Move) ([]Move, error) {
 			return nil, fmt.Errorf("rename: source and destination must both be set")
 		}
 
-		if m.From == m.To {
+		from, to := filepath.Clean(m.From), filepath.Clean(m.To)
+
+		if from == to {
 			// Renaming a file to itself does nothing. Skipping it keeps the
 			// rest of the algorithm simple, because a self-rename would
 			// otherwise look like a collision with itself.
 			continue
 		}
 
-		if seenFrom[m.From] {
+		if seenFrom[from] {
 			return nil, fmt.Errorf("rename: %q is renamed more than once", m.From)
 		}
 
-		if seenTo[m.To] {
+		if seenTo[to] {
 			return nil, fmt.Errorf("rename: %q is the destination of more than one rename", m.To)
 		}
 
-		seenFrom[m.From] = true
-		seenTo[m.To] = true
+		seenFrom[from] = true
+		seenTo[to] = true
 
 		active = append(active, m)
 	}
 
 	return active, nil
+}
+
+// checkOverlaps rejects sources that sit inside other sources.
+//
+// Moving the directory first would make the inner rename impossible, and
+// moving the inner file first leaves a batch that can only half-apply.
+// There is no order that works, so the request is refused instead of
+// guessed at.
+func checkOverlaps(active []Move) error {
+	sources := make(map[string]bool, len(active))
+	for _, m := range active {
+		sources[filepath.Clean(m.From)] = true
+	}
+
+	for _, m := range active {
+		for dir := filepath.Dir(filepath.Clean(m.From)); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+			if sources[dir] {
+				return fmt.Errorf("rename: %q is inside %q, which is renamed too; split the batch", m.From, dir)
+			}
+		}
+	}
+
+	return nil
 }
 
 // tempName asks the caller for a temporary name, or makes one up.
