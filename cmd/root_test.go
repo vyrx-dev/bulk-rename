@@ -213,6 +213,7 @@ func TestMVFlagArgs(t *testing.T) {
 		{"optional flags pass bare when unset", []string{"-u"}, []string{"--update"}},
 		{"optional flags pass their value", []string{"--update=none"}, []string{"--update=none"}},
 		{"multiple flags keep a stable order", []string{"-f", "-S", ".bak"}, []string{"--force", "--suffix=.bak"}},
+		{"bool flags turned off are not forwarded", []string{"--interactive=false"}, []string{}},
 	}
 
 	for _, tt := range tests {
@@ -363,26 +364,28 @@ func TestMvRunsInSafeOrder(t *testing.T) {
 	}
 
 	for i, call := range calls {
-		if len(call) != 2 {
-			t.Errorf("call %d is %q, want just a source and a destination", i, call)
+		// "--" first, so dash-leading names stay operands, then exactly a
+		// source and a destination
+		if len(call) != 3 || call[0] != "--" {
+			t.Errorf("call %d is %q, want -- before a source and a destination", i, call)
 		}
 	}
 
-	if calls[0][0] != "s1" || calls[1][0] != "s2" {
+	if calls[0][1] != "s1" || calls[1][1] != "s2" {
 		t.Errorf("the parked files are %q and %q, want s1 and s2", calls[0], calls[1])
 	}
 
 	for _, call := range calls[:2] {
-		if !strings.HasPrefix(filepath.Base(call[1]), ".bulk-rename-tmp-") {
-			t.Errorf("the file was parked as %q, want a temporary name", call[1])
+		if !strings.HasPrefix(filepath.Base(call[2]), ".bulk-rename-tmp-") {
+			t.Errorf("the file was parked as %q, want a temporary name", call[2])
 		}
 	}
 
-	if got, want := calls[2], []string{calls[0][1], "s2"}; !reflect.DeepEqual(got, want) {
+	if got, want := calls[2], []string{"--", calls[0][2], "s2"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("call 2 is %q, want %q", got, want)
 	}
 
-	if got, want := calls[3], []string{calls[1][1], "s1"}; !reflect.DeepEqual(got, want) {
+	if got, want := calls[3], []string{"--", calls[1][2], "s1"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("call 3 is %q, want %q", got, want)
 	}
 }
@@ -398,8 +401,10 @@ func TestMvFlagsAreForwarded(t *testing.T) {
 	}
 
 	for i, call := range readLog(t, log) {
-		if len(call) != 3 || call[0] != "--verbose" {
-			t.Errorf("call %d is %q, want --verbose before the move", i, call)
+		// -v belongs to mv and lands before the "--", --createdirs is ours
+		// and never reaches mv
+		if len(call) != 4 || call[0] != "--verbose" || call[1] != "--" {
+			t.Errorf("call %d is %q, want --verbose -- before the move", i, call)
 		}
 	}
 }

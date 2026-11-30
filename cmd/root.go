@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -153,9 +154,15 @@ func setOptionalValue(flags *pflag.FlagSet, name, value string) {
 // Execute runs the command and picks the exit status.
 func Execute() {
 	if err := newRootCmd().Execute(); err != nil {
-		// if mv(1) failed, bulk-rename failed with the same status
+		// if mv(1) failed, bulk-rename failed with the same status. A mv
+		// that was killed by a signal has no status of its own, so it is
+		// reported the way a shell would.
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
+			if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				os.Exit(128 + int(status.Signal()))
+			}
+
 			os.Exit(exit.ExitCode())
 		}
 
@@ -609,9 +616,13 @@ func mvFlagArgs(cmd *cobra.Command) []string {
 			return
 		}
 
-		// a bool flag must not get a value, mv rejects "--force=true"
+		// a bool flag must not get a value, mv rejects "--force=true". One
+		// that the user explicitly turned off is mv's default, so it is
+		// simply not forwarded.
 		if f.Value.Type() == "bool" {
-			args = append(args, "--"+f.Name)
+			if f.Value.String() == "true" {
+				args = append(args, "--"+f.Name)
+			}
 			return
 		}
 
@@ -631,7 +642,13 @@ func runMV(flags []string, args ...string) error {
 		return err
 	}
 
-	cmd := exec.Command(bin, append(flags, args...)...)
+	// "--" keeps names that start with a dash from being read as options
+	argv := make([]string, 0, len(flags)+len(args)+1)
+	argv = append(argv, flags...)
+	argv = append(argv, "--")
+	argv = append(argv, args...)
+
+	cmd := exec.Command(bin, argv...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
