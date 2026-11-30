@@ -531,15 +531,26 @@ func runPassthrough(cmd *cobra.Command) error {
 		return errors.New("no arguments given")
 	}
 
-	if err := prepareDestination(cmd, args); err != nil {
+	m, err := newMover(cmd)
+	if err != nil {
 		return err
 	}
 
-	if err := runMV(mvFlagArgs(cmd), args...); err != nil {
+	if m.createDirs {
+		if err := prepareDestination(cmd, args); err != nil {
+			return err
+		}
+	}
+
+	if err := runMV(m.mvFlags, args...); err != nil {
 		return err
 	}
 
-	return cleanup(cmd, args)
+	if m.cleanDirs {
+		return cleanup(args)
+	}
+
+	return nil
 }
 
 // applyMoves asks the planner for a safe order and then executes it.
@@ -560,8 +571,13 @@ func applyMoves(cmd *cobra.Command, moves []rename.Move) error {
 		return nil
 	}
 
-	for _, m := range plan {
-		if err := runMove(cmd, m.From, m.To); err != nil {
+	m, err := newMover(cmd)
+	if err != nil {
+		return err
+	}
+
+	for _, step := range plan {
+		if err := m.move(step.From, step.To); err != nil {
 			return err
 		}
 	}
@@ -569,33 +585,50 @@ func applyMoves(cmd *cobra.Command, moves []rename.Move) error {
 	return nil
 }
 
-// runMove does one move.
-func runMove(cmd *cobra.Command, src, dest string) error {
+// mover executes the individual moves of a plan.
+type mover struct {
+	mvFlags    []string
+	createDirs bool
+	cleanDirs  bool
+}
+
+// newMover reads the move options once, instead of looking them up again
+// for every single move.
+func newMover(cmd *cobra.Command) (*mover, error) {
+	createDirs, err := cmd.Flags().GetBool("createdirs")
+	if err != nil {
+		return nil, err
+	}
+
+	cleanDirs, err := cmd.Flags().GetBool("cleandirs")
+	if err != nil {
+		return nil, err
+	}
+
+	return &mover{
+		mvFlags:    mvFlagArgs(cmd),
+		createDirs: createDirs,
+		cleanDirs:  cleanDirs,
+	}, nil
+}
+
+// move moves src to dest, creating and pruning directories on the way.
+func (m *mover) move(src, dest string) error {
 	if src == dest {
 		return nil
 	}
 
-	createDirs, err := cmd.Flags().GetBool("createdirs")
-	if err != nil {
-		return err
-	}
-
-	if createDirs {
+	if m.createDirs {
 		if err := createParentDirs(dest); err != nil {
 			return err
 		}
 	}
 
-	if err := runMV(mvFlagArgs(cmd), src, dest); err != nil {
+	if err := runMV(m.mvFlags, src, dest); err != nil {
 		return err
 	}
 
-	cleanDirs, err := cmd.Flags().GetBool("cleandirs")
-	if err != nil {
-		return err
-	}
-
-	if cleanDirs {
+	if m.cleanDirs {
 		return pruneEmptyDirs(src, dest)
 	}
 
@@ -695,19 +728,11 @@ func tempName(original string) string {
 	return name
 }
 
-// prepareDestination creates the directories the destination needs.
+// prepareDestination creates the directory the destination needs.
+//
+// With --target-directory the destination is the flag value, otherwise it
+// is the last argument.
 func prepareDestination(cmd *cobra.Command, args []string) error {
-	createDirs, err := cmd.Flags().GetBool("createdirs")
-	if err != nil {
-		return err
-	}
-
-	if !createDirs {
-		return nil
-	}
-
-	// with --target-directory the destination is the flag value, otherwise
-	// it is the last argument
 	if dir, err := cmd.Flags().GetString("target-directory"); err == nil && dir != "" {
 		return os.MkdirAll(dir, 0o755)
 	}
@@ -720,13 +745,8 @@ func prepareDestination(cmd *cobra.Command, args []string) error {
 }
 
 // cleanup removes the directories that became empty after the move.
-func cleanup(cmd *cobra.Command, args []string) error {
-	cleanDirs, err := cmd.Flags().GetBool("cleandirs")
-	if err != nil {
-		return err
-	}
-
-	if !cleanDirs || len(args) < 2 {
+func cleanup(args []string) error {
+	if len(args) < 2 {
 		return nil
 	}
 
