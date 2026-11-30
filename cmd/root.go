@@ -578,7 +578,24 @@ func applyMoves(cmd *cobra.Command, moves []rename.Move) error {
 
 	for _, step := range plan {
 		if err := m.move(step.From, step.To); err != nil {
+			// The extra moves in the plan are the parked files. When the
+			// run aborts they stay under their temporary names, and a
+			// hidden file is the kind of thing nobody looks for.
+			if len(plan) > len(moves) {
+				fmt.Fprintln(os.Stderr, "bulk-rename: the run stopped early, files parked for it stay under .bulk-rename-tmp-* names")
+			}
+
 			return err
+		}
+	}
+
+	// Pruning waits until the whole plan ran: a directory that is empty
+	// halfway through may still be the target of a later move.
+	if m.cleanDirs {
+		for _, mv := range moves {
+			if err := pruneEmptyDirs(mv.From, mv.To); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -612,7 +629,7 @@ func newMover(cmd *cobra.Command) (*mover, error) {
 	}, nil
 }
 
-// move moves src to dest, creating and pruning directories on the way.
+// move moves src to dest, creating missing directories on the way.
 func (m *mover) move(src, dest string) error {
 	if src == dest {
 		return nil
@@ -624,15 +641,7 @@ func (m *mover) move(src, dest string) error {
 		}
 	}
 
-	if err := runMV(m.mvFlags, src, dest); err != nil {
-		return err
-	}
-
-	if m.cleanDirs {
-		return pruneEmptyDirs(src, dest)
-	}
-
-	return nil
+	return runMV(m.mvFlags, src, dest)
 }
 
 // mvFlagArgs returns the mv flags the user gave us.
@@ -750,7 +759,16 @@ func cleanup(args []string) error {
 		return nil
 	}
 
-	return pruneEmptyDirs(args[0], args[len(args)-1])
+	dest := args[len(args)-1]
+
+	// every source may leave an empty directory behind, not just the first
+	for _, src := range args[:len(args)-1] {
+		if err := pruneEmptyDirs(src, dest); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // createParentDirs creates the directory that will hold dest.

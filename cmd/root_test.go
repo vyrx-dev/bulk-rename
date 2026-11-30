@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -266,6 +267,32 @@ func TestResolveMode(t *testing.T) {
 	}
 }
 
+// capturedStderr collects everything written to os.Stderr during the test.
+// The returned function drains and returns it.
+func capturedStderr(t *testing.T) func() string {
+	t.Helper()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	old := os.Stderr
+	os.Stderr = w
+	t.Cleanup(func() { os.Stderr = old })
+
+	return func() string {
+		w.Close()
+
+		data, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return string(data)
+	}
+}
+
 func TestStdinPairsAreApplied(t *testing.T) {
 	dir := t.TempDir()
 	chdir(t, dir)
@@ -458,5 +485,113 @@ func TestEditorMode(t *testing.T) {
 		if _, err := os.Stat(name); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestCleanDirsWaitsForTheWholePlan(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	if err := os.MkdirAll("d", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	os.WriteFile("d/f", []byte("F"), 0o644)
+	os.WriteFile("a", []byte("A"), 0o644)
+
+	// the first move empties d, the second one still needs it
+	pipedStdin(t, "d/f\tx\na\td/y\n")
+
+	if err := run(t, "--cleandirs"); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	if _, err := os.Stat("d/y"); err != nil {
+		t.Errorf("d/y: %v", err)
+	}
+
+	if _, err := os.Stat("d"); err != nil {
+		t.Errorf("d must survive the batch, it received a file: %v", err)
+	}
+}
+
+func TestCleanDirsPrunesEmptyDirs(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	if err := os.MkdirAll("d", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	os.WriteFile("d/f", []byte("F"), 0o644)
+
+	pipedStdin(t, "d/f\tx\n")
+
+	if err := run(t, "--cleandirs"); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	if _, err := os.Stat("x"); err != nil {
+		t.Errorf("x: %v", err)
+	}
+
+	if _, err := os.Stat("d"); !os.IsNotExist(err) {
+		t.Errorf("d should have been pruned: %v", err)
+	}
+}
+
+func TestPassthroughCleansAllSources(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+	devNullStdin(t)
+
+	for _, d := range []string{"d1", "d2", "out"} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	os.WriteFile("d1/f", []byte("A"), 0o644)
+	os.WriteFile("d2/g", []byte("B"), 0o644)
+
+	if err := run(t, "--cleandirs", "d1/f", "d2/g", "out"); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	for _, name := range []string{"out/f", "out/g"} {
+		if _, err := os.Stat(name); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	for _, name := range []string{"d1", "d2"} {
+		if _, err := os.Stat(name); !os.IsNotExist(err) {
+			t.Errorf("%s should have been pruned: %v", name, err)
+		}
+	}
+}
+
+func TestAbortedPlanNotesParkedFiles(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	for name, content := range map[string]string{"s1": "A", "s2": "B", "b": "C"} {
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stderr := capturedStderr(t)
+
+	// the swap parks both files, the move into the missing directory then
+	// fails and leaves them parked
+	pipedStdin(t, "s1\ts2\ns2\ts1\nb\tmissing/z\n")
+
+	if err := run(t); err == nil {
+		t.Fatal("run() = nil, want the failing move to surface")
+	}
+
+	if out := stderr(); !strings.Contains(out, "parked") {
+		t.Errorf("stderr = %q, want a note about parked files", out)
 	}
 }
