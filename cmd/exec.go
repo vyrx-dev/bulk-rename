@@ -54,9 +54,9 @@ func runPassthrough(cmd *cobra.Command) error {
 
 // applyMoves asks the planner for a safe order and then executes it.
 func applyMoves(cmd *cobra.Command, moves []rename.Move) error {
-	// -t moves all operands into a directory, so in a bulk run it would
-	// move both ends of every pair instead of renaming. -T, which means
-	// plain pair semantics, stays allowed.
+	// -t makes mv move every operand into a directory - in a bulk run that
+	// would move both ends of each pair instead of renaming. -T means
+	// plain pair semantics and can stay.
 	if cmd.Flags().Changed("target-directory") {
 		return errors.New("--target-directory is not supported for bulk renames")
 	}
@@ -77,9 +77,9 @@ func applyMoves(cmd *cobra.Command, moves []rename.Move) error {
 
 	for i, step := range plan.Moves {
 		if err := m.move(step.From, step.To); err != nil {
-			// The parking moves run first. When the run stops after one of
-			// them, files are sitting under temporary names, and a hidden
-			// file is the kind of thing nobody looks for.
+			// parks run first, so if the run stops here some files are
+			// sitting under temporary names - say so, a hidden file is the
+			// kind of thing nobody looks for
 			if i > 0 && plan.Parks > 0 {
 				fmt.Fprintln(os.Stderr, "bulk-rename: the run stopped early, files parked for it stay under .bulk-rename-tmp-* names")
 			}
@@ -88,8 +88,8 @@ func applyMoves(cmd *cobra.Command, moves []rename.Move) error {
 		}
 	}
 
-	// Pruning waits until the whole plan ran: a directory that is empty
-	// halfway through may still be the target of a later move.
+	// prune only after the whole plan ran: a directory that's empty halfway
+	// through may still be the target of a later move
 	if m.cleanDirs && !m.dryRun {
 		for _, mv := range moves {
 			if err := pruneEmptyDirs(mv.From, mv.To); err != nil {
@@ -165,10 +165,9 @@ func (m *mover) move(src, dest string) error {
 	return m.mv(src, dest)
 }
 
-// mvFlagArgs returns the mv flags the user gave us.
-//
-// They are rebuilt from the parsed command rather than filtered out of
-// os.Args: "-e=vim" is a single argument, so a string filter would miss it.
+// mvFlagArgs collects the flags to forward to mv, rebuilt from the parsed
+// command rather than filtered out of os.Args - "-e=vim" is one argument, a
+// string filter would miss it.
 func mvFlagArgs(cmd *cobra.Command) []string {
 	args := []string{}
 
@@ -177,17 +176,15 @@ func mvFlagArgs(cmd *cobra.Command) []string {
 			return
 		}
 
-		// --backup and --update have an optional value, so they have to be
-		// passed on without one. mv would take our placeholder as the real
-		// argument otherwise.
+		// pass --backup and --update on without a value: the placeholder is
+		// ours, mv would take it for the real thing
 		if f.NoOptDefVal != "" && f.Value.String() == f.NoOptDefVal {
 			args = append(args, "--"+f.Name)
 			return
 		}
 
-		// a bool flag must not get a value, mv rejects "--force=true". One
-		// that the user explicitly turned off is mv's default, so it is
-		// simply not forwarded.
+		// mv rejects "--force=true", so bools go without a value; one that
+		// was explicitly turned off is mv's default anyway, don't forward it
 		if f.Value.Type() == "bool" {
 			if f.Value.String() == "true" {
 				args = append(args, "--"+f.Name)
@@ -201,10 +198,8 @@ func mvFlagArgs(cmd *cobra.Command) []string {
 	return args
 }
 
-// runMV calls the real mv(1).
-//
-// The error of a failed mv is an *exec.ExitError and is returned unchanged,
-// so that Execute can exit with the same status mv would have used.
+// runMV calls the real mv(1). A failure comes back untouched as
+// *exec.ExitError, so Execute can exit with mv's status.
 func runMV(flags []string, args ...string) error {
 	bin, err := mvBinary()
 	if err != nil {
@@ -235,11 +230,11 @@ func mvBinary() (string, error) {
 	return exec.LookPath("mv")
 }
 
-// tempName returns a free name next to the given file.
+// tempName makes up a parking name next to original.
 //
-// The file is created and deleted again, so the name is taken while the
-// plan is built. It has to be in the same directory as the original, else
-// the rename could end up on another filesystem and turn into a copy.
+// The file is created and removed again just to hold the name while the
+// plan is built. It has to stay in the same directory, otherwise the later
+// rename could cross filesystems and become a copy.
 func tempName(original string) string {
 	dir := filepath.Dir(original)
 
@@ -255,10 +250,8 @@ func tempName(original string) string {
 	return name
 }
 
-// prepareDestination creates the directory the destination needs.
-//
-// With --target-directory the destination is the flag value, otherwise it
-// is the last argument.
+// prepareDestination creates the directory the destination needs; with -t
+// the destination is the flag value, otherwise the last argument.
 func prepareDestination(cmd *cobra.Command, args []string) error {
 	if dir, err := cmd.Flags().GetString("target-directory"); err == nil && dir != "" {
 		return os.MkdirAll(dir, 0o755)

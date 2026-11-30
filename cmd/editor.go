@@ -73,9 +73,8 @@ func runEditor(cmd *cobra.Command, files []string) error {
 	return applyMoves(cmd, moves)
 }
 
-// editorCommand figures out which editor to use. The flag wins, then
-// $EDITOR, then $VISUAL. vi is the last resort so that it works on a bare
-// system too.
+// editorCommand picks the editor: the flag wins, then $EDITOR, then
+// $VISUAL; vi as the last resort so a bare system still works.
 func editorCommand(cmd *cobra.Command) (string, error) {
 	editor, err := cmd.Flags().GetString("editor")
 	if err != nil {

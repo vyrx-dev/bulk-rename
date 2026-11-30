@@ -13,8 +13,8 @@ import (
 	"github.com/vyrx-dev/bulk-rename/internal/rename"
 )
 
-// collectFiles returns the files that should be renamed. Either they come
-// from stdin or, if there is no pipe, from the current directory.
+// collectFiles returns the names to rename: from stdin when it's piped,
+// otherwise everything in the current directory.
 func collectFiles(cmd *cobra.Command) ([]string, error) {
 	if isPiped(os.Stdin) {
 		null, err := cmd.Flags().GetBool("null")
@@ -32,10 +32,8 @@ func collectFiles(cmd *cobra.Command) ([]string, error) {
 	return listDir(".")
 }
 
-// readLines reads one name per line.
-//
-// The names are taken exactly as they are. Splitting them on whitespace
-// would break every file that has a space in its name.
+// readLines reads one name per line, exactly as written - splitting on
+// whitespace would break every file with a space in its name.
 func readLines(r io.Reader) ([]string, error) {
 	lines := []string{}
 
@@ -57,10 +55,9 @@ func readLines(r io.Reader) ([]string, error) {
 	return lines, nil
 }
 
-// readNull reads NUL-separated names, the format find -print0 produces.
-//
-// Nothing but the separator itself is ever interpreted, so every name is
-// taken exactly as written.
+// readNull reads NUL-separated names, the way find -print0 prints them.
+// Only the separator is interpreted, so a name comes out exactly as it went
+// in.
 func readNull(r io.Reader) ([]string, error) {
 	names := []string{}
 
@@ -97,12 +94,11 @@ func listDir(dir string) ([]string, error) {
 	return names, nil
 }
 
-// runStdin reads rename pairs from stdin: "src<TAB>dest" per line, or, with
-// --null, NUL-separated names in src,dest order.
+// runStdin reads pairs from stdin: "src<TAB>dest" per line, or with --null
+// names in src,dest order.
 //
-// Lines we cannot make sense of are skipped with a warning instead of
-// aborting the whole run, one bad line should not throw away the other 900
-// renames.
+// Bad lines are skipped with a warning - one broken line shouldn't throw
+// away the other 900 renames.
 func runStdin(cmd *cobra.Command) error {
 	null, err := cmd.Flags().GetBool("null")
 	if err != nil {
@@ -154,11 +150,9 @@ func pairsFromNull(cmd *cobra.Command) error {
 	return applyMoves(cmd, moves)
 }
 
-// parsePair splits a line into source and destination.
-//
-// The separator is a single tab. Guessing anything beyond that would
-// silently split names that happen to contain the guessed separator, so a
-// line without a proper pair is reported instead.
+// parsePair splits on the single tab. Everything else is a guess, and a
+// guess silently splits names that happen to contain the guessed character,
+// so a malformed line is reported instead.
 func parsePair(line string) (src, dest string, ok bool) {
 	src, dest, found := strings.Cut(line, "\t")
 	if !found || src == "" || dest == "" {

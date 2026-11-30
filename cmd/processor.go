@@ -13,13 +13,13 @@ import (
 	"github.com/vyrx-dev/bulk-rename/internal/rename"
 )
 
-// splitProcessorArgs takes the processor's command line out of the raw
+// splitProcessorArgs cuts the processor's command line out of the raw
 // arguments.
 //
-// Flags like sed's -e belong to the processor, but cobra would claim them
-// as its own, so everything from the processor's name on is handed over
-// untouched. The name itself stays in the remaining arguments as a
-// positional, so the run still counts as having something to work on.
+// Flags like sed's -e belong to sed, but cobra would claim them as its own,
+// so everything from the processor's name on is passed through untouched.
+// The name stays behind as a positional so the run still counts as having
+// work to do.
 func splitProcessorArgs(args []string) (rest, proc []string) {
 	for i, arg := range args {
 		name, next := "", 0
@@ -59,9 +59,8 @@ func splitProcessorArgs(args []string) (rest, proc []string) {
 	return args, nil
 }
 
-// runProcessor pipes the names through a command and uses its output as the
-// new names. The command gets one name per line on stdin and has to print
-// the new names the same way.
+// runProcessor runs the names through the command and takes its output as
+// the new names: one name per line in, one per line out.
 func runProcessor(cmd *cobra.Command, files []string, proc []string) error {
 	if len(files) == 0 {
 		return errors.New("no files to edit")

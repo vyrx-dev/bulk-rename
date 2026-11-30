@@ -1,13 +1,11 @@
 /*
-bulk-rename is a wrapper around mv(1) that adds bulk operations.
+bulk-rename wraps mv(1) and adds bulk renames.
 
-The whole idea is simple: bulk-rename never moves a file itself. Every move
-ends up as a call to the real mv(1). All bulk-rename adds is the ability to
-collect many renames at once - from stdin, from an editor or from an external
-command - and the logic that makes sure they are executed in an order where
-nothing gets lost.
+Every move is still a real mv(1) call. All this adds is a way to collect
+many renames at once and enough ordering logic that nothing gets lost on
+the way.
 
-There are four modes:
+Four modes:
 
 	passthrough  behave exactly like mv(1)         bulk-rename old new
 	stdin        read "src<TAB>dest" pairs         fzf -m | bulk-rename
@@ -106,8 +104,8 @@ Examples:
 
 	flags := cmd.Flags()
 
-	// mv flags. We declare them so that cobra can parse them, then hand
-	// them back to the real mv.
+	// mv flags: declare them so cobra can parse them, then hand them back
+	// to the real mv
 	flags.StringP("backup", "b", "", "make a backup of each existing destination file")
 	flags.StringP("update", "u", "", "control which existing files are updated")
 	flags.Bool("debug", false, "explain how a file is copied.  Implies -v")
@@ -131,9 +129,9 @@ Examples:
 	flags.Bool("cleandirs", false, "cleanup directories that became empty in the process")
 	flags.Bool("dry-run", false, "print the moves instead of running them")
 
-	// These three take their value only optionally, "mv --backup" and
-	// "mv --backup=numbered" are both valid. pflag can do that as soon as
-	// the flag knows what to use when nothing was given.
+	// these three take their value optionally: both "mv --backup" and
+	// "mv --backup=numbered" are valid, so pflag has to know what an empty
+	// value means
 	setOptionalValue(flags, "backup", "$VERSION_CONTROL")
 	setOptionalValue(flags, "update", "older")
 	setOptionalValue(flags, "editor", "$EDITOR")
@@ -149,18 +147,16 @@ func setOptionalValue(flags *pflag.FlagSet, name, value string) {
 
 // Execute runs the command and picks the exit status.
 func Execute() {
-	// a processor may carry flags of its own, sed's -e for example, and
-	// those must not be parsed as ours. Everything from the processor's
-	// name on is taken out of the raw arguments before cobra sees them.
+	// the processor may bring its own flags (sed's -e), so take its command
+	// line out before cobra reaches for them
 	rest, proc := splitProcessorArgs(os.Args[1:])
 
 	cmd := newRootCmd(proc)
 	cmd.SetArgs(rest)
 
 	if err := cmd.Execute(); err != nil {
-		// if mv(1) failed, bulk-rename failed with the same status. A mv
-		// that was killed by a signal has no status of its own, so it is
-		// reported the way a shell would.
+		// mirror mv's exit status; a signal death has no status of its
+		// own, so report it the way a shell would
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
@@ -202,11 +198,10 @@ func resolveMode(cmd *cobra.Command) mode {
 	}
 }
 
-// isPiped tells us whether stdin is a pipe or a terminal.
+// isPiped reports whether stdin is a pipe rather than a terminal.
 //
-// The terminal has the os.ModeCharDevice bit set, a pipe does not. That is
-// the usual way to find out if the user typed something or if the data came
-// from another program.
+// A terminal has ModeCharDevice set, a pipe doesn't - that's the usual way
+// to tell typed input from piped input.
 func isPiped(f *os.File) bool {
 	info, err := f.Stat()
 	if err != nil {

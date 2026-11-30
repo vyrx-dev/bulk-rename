@@ -8,11 +8,8 @@ import (
 	"testing"
 )
 
-// TestBuild checks the plan that Build produces for a set of renames.
-//
-// The table is written as "what the user asked for" -> "what we have to
-// execute". The expected plan is the full list of moves, including the
-// temporary ones, in the order they have to run.
+// TestBuild checks the plan for a set of renames: the table says what was
+// asked for and what has to run, parking moves included.
 func TestBuild(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -188,12 +185,11 @@ func TestBuildErrors(t *testing.T) {
 	}
 }
 
-// TestBuildKeepsEveryFile simulates running each plan and checks the
-// property the whole package exists for: every file a rename takes away is
-// delivered at its requested destination, no matter how the paths are
-// spelled and how the renames interlock.
+// TestBuildKeepsEveryFile runs each plan against a fake directory: every
+// file a rename takes away has to arrive at its destination, however the
+// paths are spelled and however the renames interlock.
 //
-// A batch that Build rejects is skipped; the table above covers rejections.
+// Batches that Build rejects are skipped; the tables above cover rejections.
 func TestBuildKeepsEveryFile(t *testing.T) {
 	newTempName := func(original string) string {
 		return original + ".tmp"
