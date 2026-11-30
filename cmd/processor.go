@@ -13,6 +13,15 @@ import (
 	"github.com/vyrx-dev/bulk-rename/internal/rename"
 )
 
+// flags of ours that could never belong to a text processor; when they
+// trail the processor's command line they are pulled back out
+var trailingOwnFlags = map[string]bool{
+	"--createdirs": true,
+	"--cleandirs":  true,
+	"--dry-run":    true,
+	"--version":    true,
+}
+
 // splitProcessorArgs cuts the processor's command line out of the raw
 // arguments.
 //
@@ -52,6 +61,20 @@ func splitProcessorArgs(args []string) (rest, proc []string) {
 		if len(proc) > 1 && proc[1] == "--" {
 			proc = append(proc[:1], proc[2:]...)
 		}
+
+		// "--dry-run" at the end of the line means us, not sed; a silent
+		// real run instead of a preview is the one mistake this tool can't
+		// afford
+		kept := append([]string{}, proc[:1]...)
+		for _, arg := range proc[1:] {
+			if trailingOwnFlags[arg] {
+				rest = append(rest, arg)
+				continue
+			}
+
+			kept = append(kept, arg)
+		}
+		proc = kept
 
 		return rest, proc
 	}

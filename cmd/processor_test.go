@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +51,12 @@ func TestSplitProcessorArgs(t *testing.T) {
 			proc: []string{"sed", "s/a/b/"},
 		},
 		{
+			name: "our flags trail the processor",
+			args: []string{"-p", "sed", "s/a/b/", "--dry-run", "--cleandirs"},
+			rest: []string{"-p", "sed", "--dry-run", "--cleandirs"},
+			proc: []string{"sed", "s/a/b/"},
+		},
+		{
 			name: "a trailing -p alone",
 			args: []string{"-f", "-p"},
 			rest: []string{"-f", "-p"},
@@ -88,5 +95,31 @@ func TestProcessorGetsItsOwnFlags(t *testing.T) {
 
 	if _, err := os.Stat("new-old.txt"); err != nil {
 		t.Errorf("new-old.txt: %v", err)
+	}
+}
+
+func TestProcessorDryRun(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	if err := os.WriteFile("old.txt", []byte("A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout := capturedStdout(t)
+
+	pipedStdin(t, "old.txt\n")
+
+	// the trailing --dry-run must not end up in sed's arguments
+	if err := run(t, "-p", "sed", "s/^/new-/", "--dry-run"); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	if !strings.Contains(stdout(), "mv -- old.txt new-old.txt") {
+		t.Errorf("no mv line printed for the dry run")
+	}
+
+	if _, err := os.Stat("new-old.txt"); !os.IsNotExist(err) {
+		t.Error("a dry run renamed a file")
 	}
 }
