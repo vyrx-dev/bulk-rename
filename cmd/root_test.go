@@ -1,0 +1,437 @@
+package cmd
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// run executes the command with the given arguments, the way main() would.
+func run(t *testing.T, args ...string) error {
+	t.Helper()
+
+	if args == nil {
+		args = []string{}
+	}
+
+	cmd := newRootCmd()
+	cmd.SetArgs(args)
+
+	return cmd.Execute()
+}
+
+// pipedStdin replaces os.Stdin with a pipe holding content, the way a pipe
+// on the command line would.
+func pipedStdin(t *testing.T, content string) {
+	t.Helper()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := w.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = old
+		r.Close()
+	})
+}
+
+// devNullStdin replaces os.Stdin with /dev/null, the way a terminal-less
+// run without a pipe behaves.
+func devNullStdin(t *testing.T) {
+	t.Helper()
+
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	old := os.Stdin
+	os.Stdin = f
+	t.Cleanup(func() {
+		os.Stdin = old
+		f.Close()
+	})
+}
+
+// chdir switches into dir for the duration of the test.
+func chdir(t *testing.T, dir string) {
+	t.Helper()
+
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { os.Chdir(old) })
+}
+
+// fakeMV installs a stand-in for mv that records every invocation in a log
+// instead of moving anything. It returns the log's path.
+func fakeMV(t *testing.T) string {
+	t.Helper()
+
+	log := filepath.Join(t.TempDir(), "moves.log")
+	script := filepath.Join(t.TempDir(), "fake-mv")
+
+	content := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MOVES_LOG\"\n"
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("BULK_RENAME_MV", script)
+	t.Setenv("MOVES_LOG", log)
+
+	return log
+}
+
+// readLog splits the fake mv's log into one field slice per invocation.
+func readLog(t *testing.T, log string) [][]string {
+	t.Helper()
+
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("reading the mv log: %v", err)
+	}
+
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return nil
+	}
+
+	lines := strings.Split(text, "\n")
+	calls := make([][]string, len(lines))
+	for i, line := range lines {
+		calls[i] = strings.Fields(line)
+	}
+
+	return calls
+}
+
+func TestReadLines(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  []string
+	}{
+		{"one name per line", "a\nb\n", []string{"a", "b"}},
+		{"no trailing newline", "a\nb", []string{"a", "b"}},
+		{"empty lines are skipped", "a\n\nb\n", []string{"a", "b"}},
+		{"names keep their spaces", "a b c\n", []string{"a b c"}},
+		{"carriage returns are trimmed", "a\r\nb\r\n", []string{"a", "b"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := readLines(strings.NewReader(tt.input))
+			if err != nil {
+				t.Fatalf("readLines() returned an unexpected error: %v", err)
+			}
+
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("readLines() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReadNull(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  []string
+	}{
+		{"find -print0 style", "a\x00b\x00", []string{"a", "b"}},
+		{"no trailing separator", "a\x00b", []string{"a", "b"}},
+		{"empty names are skipped", "a\x00\x00b\x00", []string{"a", "b"}},
+		{"names keep their spaces and tabs", "a b\x00c\td\x00", []string{"a b", "c\td"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := readNull(strings.NewReader(tt.input))
+			if err != nil {
+				t.Fatalf("readNull() returned an unexpected error: %v", err)
+			}
+
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("readNull() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParsePair(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+		src  string
+		dest string
+		ok   bool
+	}{
+		{"a tab splits the pair", "a.txt\tb.txt", "a.txt", "b.txt", true},
+		{"names keep their spaces", "a b\tc d", "a b", "c d", true},
+		{"only the first tab splits", "a\tb\tc", "a", "b\tc", true},
+		{"a missing tab is not a pair", "a b", "", "", false},
+		{"an empty source is not a pair", "\tb", "", "", false},
+		{"an empty destination is not a pair", "a\t", "", "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src, dest, ok := parsePair(tt.line)
+			if src != tt.src || dest != tt.dest || ok != tt.ok {
+				t.Errorf("parsePair(%q) = (%q, %q, %v), want (%q, %q, %v)",
+					tt.line, src, dest, ok, tt.src, tt.dest, tt.ok)
+			}
+		})
+	}
+}
+
+func TestMVFlagArgs(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"bool flags go without a value", []string{"-f"}, []string{"--force"}},
+		{"string flags keep their value", []string{"-S", ".bak"}, []string{"--suffix=.bak"}},
+		{"own flags are never forwarded", []string{"-e", "vim", "-0", "--createdirs", "--cleandirs"}, []string{}},
+		{"optional flags pass bare when unset", []string{"-u"}, []string{"--update"}},
+		{"optional flags pass their value", []string{"--update=none"}, []string{"--update=none"}},
+		{"multiple flags keep a stable order", []string{"-f", "-S", ".bak"}, []string{"--force", "--suffix=.bak"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := newRootCmd()
+			if err := cmd.Flags().Parse(tt.args); err != nil {
+				t.Fatalf("parsing the arguments: %v", err)
+			}
+
+			got := mvFlagArgs(cmd)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("mvFlagArgs() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveMode(t *testing.T) {
+	tests := []struct {
+		name  string
+		piped bool
+		args  []string
+		want  mode
+	}{
+		{"a pipe reads pairs", true, nil, modeStdin},
+		{"a pipe with the editor flag", true, []string{"-e"}, modeEditor},
+		{"a pipe with the processor flag", true, []string{"-p"}, modeProcessor},
+		{"no arguments opens the editor", false, nil, modeEditor},
+		{"the processor with arguments", false, []string{"-p", "sed", "s/a/b/"}, modeProcessor},
+		{"plain arguments behave like mv", false, []string{"a", "b"}, modePassthrough},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.piped {
+				pipedStdin(t, "")
+			} else {
+				devNullStdin(t)
+			}
+
+			cmd := newRootCmd()
+			if err := cmd.Flags().Parse(tt.args); err != nil {
+				t.Fatalf("parsing the arguments: %v", err)
+			}
+
+			if got := resolveMode(cmd); got != tt.want {
+				t.Errorf("resolveMode() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestStdinPairsAreApplied(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	write := func(name, content string) {
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("s1", "A")
+	write("s2", "B")
+
+	pipedStdin(t, "s1\ts2\ns2\ts1\n")
+
+	if err := run(t); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	// the contents must have been swapped, not lost
+	for name, want := range map[string]string{"s1": "B", "s2": "A"} {
+		got, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("reading %s: %v", name, err)
+		}
+
+		if string(got) != want {
+			t.Errorf("%s holds %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestStdinNullPairsAreApplied(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	if err := os.WriteFile("a.txt", []byte("A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pipedStdin(t, "a.txt\x00renamed.txt\x00")
+
+	if err := run(t, "-0"); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	if _, err := os.Stat("renamed.txt"); err != nil {
+		t.Errorf("renamed.txt: %v", err)
+	}
+}
+
+func TestStdinNullNeedsPairs(t *testing.T) {
+	pipedStdin(t, "a\x00b\x00c\x00")
+
+	err := run(t, "-0")
+	if err == nil || !strings.Contains(err.Error(), "needs pairs") {
+		t.Errorf("run() = %v, want an error about unpaired names", err)
+	}
+}
+
+func TestStdinSkipsBadLines(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	if err := os.WriteFile("ok", []byte("A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// "not a pair" carries no tab and must be skipped, not abort the run
+	pipedStdin(t, "not a pair\nok\trenamed\n")
+
+	if err := run(t); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	if _, err := os.Stat("renamed"); err != nil {
+		t.Errorf("renamed: %v", err)
+	}
+}
+
+func TestMvRunsInSafeOrder(t *testing.T) {
+	log := fakeMV(t)
+
+	pipedStdin(t, "s1\ts2\ns2\ts1\n")
+
+	if err := run(t); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	calls := readLog(t, log)
+
+	// a swap parks both files under a temporary name first, then does the
+	// real renames
+	if len(calls) != 4 {
+		t.Fatalf("mv was called %d times, want 4: %v", len(calls), calls)
+	}
+
+	for i, call := range calls {
+		if len(call) != 2 {
+			t.Errorf("call %d is %q, want just a source and a destination", i, call)
+		}
+	}
+
+	if calls[0][0] != "s1" || calls[1][0] != "s2" {
+		t.Errorf("the parked files are %q and %q, want s1 and s2", calls[0], calls[1])
+	}
+
+	for _, call := range calls[:2] {
+		if !strings.HasPrefix(filepath.Base(call[1]), ".bulk-rename-tmp-") {
+			t.Errorf("the file was parked as %q, want a temporary name", call[1])
+		}
+	}
+
+	if got, want := calls[2], []string{calls[0][1], "s2"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("call 2 is %q, want %q", got, want)
+	}
+
+	if got, want := calls[3], []string{calls[1][1], "s1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("call 3 is %q, want %q", got, want)
+	}
+}
+
+func TestMvFlagsAreForwarded(t *testing.T) {
+	log := fakeMV(t)
+
+	pipedStdin(t, "s1\ts2\n")
+
+	// -v belongs to mv, --createdirs is ours
+	if err := run(t, "-v", "--createdirs"); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	for i, call := range readLog(t, log) {
+		if len(call) != 3 || call[0] != "--verbose" {
+			t.Errorf("call %d is %q, want --verbose before the move", i, call)
+		}
+	}
+}
+
+func TestEditorMode(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	for _, name := range []string{"e1", "e2"} {
+		if err := os.WriteFile(name, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// an "editor" that prefixes every line of the file it is given
+	editor := filepath.Join(t.TempDir(), "fake-editor")
+	script := "#!/bin/sh\nsed -i 's/^/new-/' \"$1\"\n"
+	if err := os.WriteFile(editor, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("EDITOR", editor)
+
+	pipedStdin(t, "e1\ne2\n")
+
+	if err := run(t, "-e"); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	for _, name := range []string{"new-e1", "new-e2"} {
+		if _, err := os.Stat(name); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

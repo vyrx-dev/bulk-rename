@@ -55,10 +55,11 @@ const (
 	modeProcessor
 )
 
-var rootCmd = &cobra.Command{
-	Use:   "bulk-rename [flags] [source ...] [destination]",
-	Short: "Wrapper for mv which allows bulk operations",
-	Long: `bulk-rename is a wrapper around mv(1) that adds bulk operations.
+func newRootCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "bulk-rename [flags] [source ...] [destination]",
+		Short: "Wrapper for mv which allows bulk operations",
+		Long: `bulk-rename is a wrapper around mv(1) that adds bulk operations.
 
 Everything bulk-rename does ends up as a call to mv(1), so all mv flags are
 supported. bulk-rename additionally understands:
@@ -74,41 +75,40 @@ Examples:
   <src dest pairs from another tool> | bulk-rename
   fzf -m | bulk-rename -e
   ls | bulk-rename -p sed 's/old/new/'`,
-	SilenceUsage: true,
-	// Execute() prints the error itself, otherwise cobra would print it a
-	// second time.
-	SilenceErrors: true,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if show, err := cmd.Flags().GetBool("version"); err == nil && show {
-			fmt.Printf("bulk-rename %s\n", version)
-			return nil
-		}
-
-		switch resolveMode(cmd) {
-		case modeStdin:
-			return runStdin(cmd)
-		case modeEditor:
-			files, err := collectFiles(cmd)
-			if err != nil {
-				return err
+		SilenceUsage: true,
+		// Execute() prints the error itself, otherwise cobra would print it a
+		// second time.
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if show, err := cmd.Flags().GetBool("version"); err == nil && show {
+				fmt.Printf("bulk-rename %s\n", version)
+				return nil
 			}
 
-			return runEditor(cmd, files)
-		case modeProcessor:
-			files, err := collectFiles(cmd)
-			if err != nil {
-				return err
+			switch resolveMode(cmd) {
+			case modeStdin:
+				return runStdin(cmd)
+			case modeEditor:
+				files, err := collectFiles(cmd)
+				if err != nil {
+					return err
+				}
+
+				return runEditor(cmd, files)
+			case modeProcessor:
+				files, err := collectFiles(cmd)
+				if err != nil {
+					return err
+				}
+
+				return runProcessor(cmd, files)
+			default:
+				return runPassthrough(cmd)
 			}
+		},
+	}
 
-			return runProcessor(cmd, files)
-		default:
-			return runPassthrough(cmd)
-		}
-	},
-}
-
-func init() {
-	flags := rootCmd.Flags()
+	flags := cmd.Flags()
 
 	// mv flags. We declare them so that cobra can parse them, then hand
 	// them back to the real mv.
@@ -140,6 +140,8 @@ func init() {
 	setOptionalValue(flags, "backup", "$VERSION_CONTROL")
 	setOptionalValue(flags, "update", "older")
 	setOptionalValue(flags, "editor", "$EDITOR")
+
+	return cmd
 }
 
 func setOptionalValue(flags *pflag.FlagSet, name, value string) {
@@ -150,7 +152,7 @@ func setOptionalValue(flags *pflag.FlagSet, name, value string) {
 
 // Execute runs the command and picks the exit status.
 func Execute() {
-	if err := rootCmd.Execute(); err != nil {
+	if err := newRootCmd().Execute(); err != nil {
 		// if mv(1) failed, bulk-rename failed with the same status
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
