@@ -57,7 +57,54 @@ const (
 	modeProcessor
 )
 
-func newRootCmd() *cobra.Command {
+// splitProcessorArgs takes the processor's command line out of the raw
+// arguments.
+//
+// Flags like sed's -e belong to the processor, but cobra would claim them
+// as its own, so everything from the processor's name on is handed over
+// untouched. The name itself stays in the remaining arguments as a
+// positional, so the run still counts as having something to work on.
+func splitProcessorArgs(args []string) (rest, proc []string) {
+	for i, arg := range args {
+		name, next := "", 0
+
+		switch {
+		case arg == "-p" || arg == "--processor":
+			if i+1 >= len(args) {
+				continue
+			}
+
+			name, next = args[i+1], i+2
+			rest = append([]string{}, args[:i+1]...)
+		case strings.HasPrefix(arg, "--processor="):
+			name, next = strings.TrimPrefix(arg, "--processor="), i+1
+			rest = append([]string{}, args[:i+1]...)
+		default:
+			continue
+		}
+
+		if name == "" {
+			continue
+		}
+
+		rest = append(rest, name)
+
+		proc = append([]string{name}, args[next:]...)
+
+		// a "--" right behind the name was only there to shield the
+		// processor's flags from our own parsing, the processor never
+		// wants to see it
+		if len(proc) > 1 && proc[1] == "--" {
+			proc = append(proc[:1], proc[2:]...)
+		}
+
+		return rest, proc
+	}
+
+	return args, nil
+}
+
+func newRootCmd(processor []string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "bulk-rename [flags] [source ...] [destination]",
 		Short: "Wrapper for mv which allows bulk operations",
@@ -104,7 +151,7 @@ Examples:
 					return err
 				}
 
-				return runProcessor(cmd, files)
+				return runProcessor(cmd, files, processor)
 			default:
 				return runPassthrough(cmd)
 			}
@@ -156,7 +203,15 @@ func setOptionalValue(flags *pflag.FlagSet, name, value string) {
 
 // Execute runs the command and picks the exit status.
 func Execute() {
-	if err := newRootCmd().Execute(); err != nil {
+	// a processor may carry flags of its own, sed's -e for example, and
+	// those must not be parsed as ours. Everything from the processor's
+	// name on is taken out of the raw arguments before cobra sees them.
+	rest, proc := splitProcessorArgs(os.Args[1:])
+
+	cmd := newRootCmd(proc)
+	cmd.SetArgs(rest)
+
+	if err := cmd.Execute(); err != nil {
 		// if mv(1) failed, bulk-rename failed with the same status. A mv
 		// that was killed by a signal has no status of its own, so it is
 		// reported the way a shell would.
@@ -457,28 +512,27 @@ func editorCommand(cmd *cobra.Command) (string, error) {
 // runProcessor pipes the names through a command and uses its output as the
 // new names. The command gets one name per line on stdin and has to print
 // the new names the same way.
-func runProcessor(cmd *cobra.Command, files []string) error {
+func runProcessor(cmd *cobra.Command, files []string, proc []string) error {
 	if len(files) == 0 {
 		return errors.New("no files to edit")
 	}
 
-	argv := cmd.Flags().Args()
-	if len(argv) == 0 {
+	if len(proc) == 0 {
 		return errors.New("no processor given")
 	}
 
-	if _, err := exec.LookPath(argv[0]); err != nil {
-		return fmt.Errorf("processor %q not found: %w", argv[0], err)
+	if _, err := exec.LookPath(proc[0]); err != nil {
+		return fmt.Errorf("processor %q not found: %w", proc[0], err)
 	}
 
-	proc := exec.Command(argv[0], argv[1:]...)
+	child := exec.Command(proc[0], proc[1:]...)
 
-	stdin, err := proc.StdinPipe()
+	stdin, err := child.StdinPipe()
 	if err != nil {
 		return err
 	}
 
-	stdout, err := proc.StdoutPipe()
+	stdout, err := child.StdoutPipe()
 	if err != nil {
 		return err
 	}
@@ -486,9 +540,9 @@ func runProcessor(cmd *cobra.Command, files []string) error {
 	// stderr of the processor goes straight to our stderr. The old code used
 	// CombinedOutput, which mixes stderr into the result, and a warning
 	// printed by the processor then ended up being read as a file name.
-	proc.Stderr = os.Stderr
+	child.Stderr = os.Stderr
 
-	if err := proc.Start(); err != nil {
+	if err := child.Start(); err != nil {
 		return err
 	}
 
@@ -505,7 +559,7 @@ func runProcessor(cmd *cobra.Command, files []string) error {
 		return err
 	}
 
-	if err := proc.Wait(); err != nil {
+	if err := child.Wait(); err != nil {
 		return err
 	}
 
@@ -531,6 +585,10 @@ func runPassthrough(cmd *cobra.Command) error {
 	args := cmd.Flags().Args()
 
 	if len(args) == 0 {
+		if cmd.Flags().Changed("processor") {
+			return errors.New("no processor given")
+		}
+
 		return errors.New("no arguments given")
 	}
 
