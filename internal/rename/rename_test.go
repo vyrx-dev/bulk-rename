@@ -22,7 +22,7 @@ func TestBuild(t *testing.T) {
 		{
 			name:  "single rename needs no temporary name",
 			moves: []Move{{From: "a.txt", To: "b.txt"}},
-			want:  Plan{{From: "a.txt", To: "b.txt"}},
+			want:  Plan{Moves: []Move{{From: "a.txt", To: "b.txt"}}},
 		},
 		{
 			name:  "renaming a file to itself is dropped",
@@ -35,51 +35,47 @@ func TestBuild(t *testing.T) {
 				{From: "a.txt", To: "x.txt"},
 				{From: "b.txt", To: "y.txt"},
 			},
-			want: Plan{
+			want: Plan{Moves: []Move{
 				{From: "a.txt", To: "x.txt"},
 				{From: "b.txt", To: "y.txt"},
-			},
+			}},
 		},
 		{
-			name: "a swap parks both files first",
-			moves: []Move{
-				{From: "a.txt", To: "b.txt"},
-				{From: "b.txt", To: "a.txt"},
-			},
-			want: Plan{
-				{From: "a.txt", To: "a.txt.tmp"},
-				{From: "b.txt", To: "b.txt.tmp"},
-				{From: "a.txt.tmp", To: "b.txt"},
-				{From: "b.txt.tmp", To: "a.txt"},
-			},
-		},
-		{
-			name: "a chain parks the middle file",
+			name: "a chain runs in reverse and needs no parking",
 			moves: []Move{
 				{From: "a.txt", To: "b.txt"},
 				{From: "b.txt", To: "c.txt"},
 			},
-			want: Plan{
-				{From: "b.txt", To: "b.txt.tmp"},
+			want: Plan{Moves: []Move{
+				{From: "b.txt", To: "c.txt"},
 				{From: "a.txt", To: "b.txt"},
-				{From: "b.txt.tmp", To: "c.txt"},
-			},
+			}},
 		},
 		{
-			name: "a cycle parks every file",
+			name: "a swap parks one file",
+			moves: []Move{
+				{From: "a.txt", To: "b.txt"},
+				{From: "b.txt", To: "a.txt"},
+			},
+			want: Plan{Parks: 1, Moves: []Move{
+				{From: "a.txt", To: "a.txt.tmp"},
+				{From: "b.txt", To: "a.txt"},
+				{From: "a.txt.tmp", To: "b.txt"},
+			}},
+		},
+		{
+			name: "a cycle parks one file",
 			moves: []Move{
 				{From: "a.txt", To: "b.txt"},
 				{From: "b.txt", To: "c.txt"},
 				{From: "c.txt", To: "a.txt"},
 			},
-			want: Plan{
+			want: Plan{Parks: 1, Moves: []Move{
 				{From: "a.txt", To: "a.txt.tmp"},
-				{From: "b.txt", To: "b.txt.tmp"},
-				{From: "c.txt", To: "c.txt.tmp"},
+				{From: "c.txt", To: "a.txt"},
+				{From: "b.txt", To: "c.txt"},
 				{From: "a.txt.tmp", To: "b.txt"},
-				{From: "b.txt.tmp", To: "c.txt"},
-				{From: "c.txt.tmp", To: "a.txt"},
-			},
+			}},
 		},
 		{
 			name:  "a rename spelled differently on both sides is a no-op",
@@ -92,12 +88,11 @@ func TestBuild(t *testing.T) {
 				{From: "a.txt", To: "b.txt"},
 				{From: "./b.txt", To: "a.txt"},
 			},
-			want: Plan{
+			want: Plan{Parks: 1, Moves: []Move{
 				{From: "a.txt", To: "a.txt.tmp"},
-				{From: "./b.txt", To: "./b.txt.tmp"},
+				{From: "./b.txt", To: "a.txt"},
 				{From: "a.txt.tmp", To: "b.txt"},
-				{From: "./b.txt.tmp", To: "a.txt"},
-			},
+			}},
 		},
 		{
 			name: "an unrelated rename is left alone",
@@ -106,13 +101,12 @@ func TestBuild(t *testing.T) {
 				{From: "b.txt", To: "a.txt"},
 				{From: "c.txt", To: "d.txt"},
 			},
-			want: Plan{
+			want: Plan{Parks: 1, Moves: []Move{
 				{From: "a.txt", To: "a.txt.tmp"},
-				{From: "b.txt", To: "b.txt.tmp"},
-				{From: "a.txt.tmp", To: "b.txt"},
-				{From: "b.txt.tmp", To: "a.txt"},
 				{From: "c.txt", To: "d.txt"},
-			},
+				{From: "b.txt", To: "a.txt"},
+				{From: "a.txt.tmp", To: "b.txt"},
+			}},
 		},
 	}
 
@@ -253,7 +247,7 @@ func TestBuildKeepsEveryFile(t *testing.T) {
 			fs[filepath.Clean(m.From)] = m.From
 		}
 
-		for _, step := range plan {
+		for _, step := range plan.Moves {
 			src, dst := filepath.Clean(step.From), filepath.Clean(step.To)
 
 			content, ok := fs[src]
@@ -281,5 +275,33 @@ func TestBuildKeepsEveryFile(t *testing.T) {
 					m.To, got, m.From, batch, plan)
 			}
 		}
+	}
+}
+
+// TestBuildParksAroundTakenNames checks that a parking name never collides
+// with a name the plan itself uses.
+func TestBuildParksAroundTakenNames(t *testing.T) {
+	// the parking name the callback would pick is a requested destination
+	moves := []Move{
+		{From: "a.txt", To: "b.txt"},
+		{From: "b.txt", To: "a.txt"},
+		{From: "c.txt", To: "a.txt.tmp"},
+	}
+
+	newTempName := func(original string) string {
+		return original + ".tmp"
+	}
+
+	plan, err := Build(moves, newTempName)
+	if err != nil {
+		t.Fatalf("Build() returned an unexpected error: %v", err)
+	}
+
+	if plan.Parks != 1 {
+		t.Fatalf("Parks = %d, want 1", plan.Parks)
+	}
+
+	if got, want := plan.Moves[0].To, "a.txt.tmp-2"; got != want {
+		t.Errorf("the file was parked as %q, want %q", got, want)
 	}
 }

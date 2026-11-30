@@ -406,10 +406,9 @@ func TestMvRunsInSafeOrder(t *testing.T) {
 
 	calls := readLog(t, log)
 
-	// a swap parks both files under a temporary name first, then does the
-	// real renames
-	if len(calls) != 4 {
-		t.Fatalf("mv was called %d times, want 4: %v", len(calls), calls)
+	// a swap parks one file first, then the renames cascade
+	if len(calls) != 3 {
+		t.Fatalf("mv was called %d times, want 3: %v", len(calls), calls)
 	}
 
 	for i, call := range calls {
@@ -420,22 +419,20 @@ func TestMvRunsInSafeOrder(t *testing.T) {
 		}
 	}
 
-	if calls[0][1] != "s1" || calls[1][1] != "s2" {
-		t.Errorf("the parked files are %q and %q, want s1 and s2", calls[0], calls[1])
+	if calls[0][1] != "s1" {
+		t.Errorf("call 0 is %q, want s1 parked first", calls[0])
 	}
 
-	for _, call := range calls[:2] {
-		if !strings.HasPrefix(filepath.Base(call[2]), ".bulk-rename-tmp-") {
-			t.Errorf("the file was parked as %q, want a temporary name", call[2])
-		}
+	if !strings.HasPrefix(filepath.Base(calls[0][2]), ".bulk-rename-tmp-") {
+		t.Errorf("the file was parked as %q, want a temporary name", calls[0][2])
+	}
+
+	if got, want := calls[1], []string{"--", "s2", "s1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("call 1 is %q, want %q", got, want)
 	}
 
 	if got, want := calls[2], []string{"--", calls[0][2], "s2"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("call 2 is %q, want %q", got, want)
-	}
-
-	if got, want := calls[3], []string{"--", calls[1][2], "s1"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("call 3 is %q, want %q", got, want)
 	}
 }
 
@@ -641,9 +638,9 @@ func TestDryRun(t *testing.T) {
 
 	lines := strings.Split(strings.TrimSpace(stdout()), "\n")
 
-	// the whole plan, every move the run would have made
-	if len(lines) != 4 {
-		t.Fatalf("the dry run printed %d lines, want 4: %q", len(lines), lines)
+	// the whole plan: one parking move plus the two real renames
+	if len(lines) != 3 {
+		t.Fatalf("the dry run printed %d lines, want 3: %q", len(lines), lines)
 	}
 
 	for _, line := range lines {

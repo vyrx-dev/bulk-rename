@@ -12,15 +12,12 @@ Here is the problem it solves. Say you want to swap two files:
 
 Running those two moves in order does not work. The first move overwrites
 b.txt, and the second move then tries to move a file that is not there
-anymore. Longer chains break the same way:
+anymore.
 
-	a.txt -> b.txt
-	b.txt -> c.txt
-	c.txt -> a.txt
-
-The fix is to move every file whose name somebody else needs out of the way
-first, and only then do the real renames. This package computes that plan.
-Running it is the caller's job.
+The fix is to pick an order in which every move finds its destination
+vacated: a chain (a -> b, b -> c) simply runs backwards, and a cycle parks
+one file under a temporary name to break the loop. This package computes
+that plan. Running it is the caller's job.
 */
 package rename
 
@@ -35,19 +32,22 @@ type Move struct {
 	To   string
 }
 
-// Plan is an ordered list of moves.
+// Plan is an executable order for a batch of renames.
 //
-// Executing the moves in order is always safe: no move ever overwrites a
-// file that a later move still needs.
-//
-// The plan usually contains more moves than the caller asked for. Moves that
-// park a file under a temporary name are added automatically.
-type Plan []Move
+// Running Moves in order is always safe: no move ever overwrites a file
+// that a later move still needs. Moves[:Parks] only park a file under a
+// temporary name to clear the way; the rest perform the renames the
+// caller asked for.
+type Plan struct {
+	Moves []Move
+	Parks int
+}
 
 // Build validates the requested moves and returns an executable plan.
 //
-// The returned plan contains the moves the caller asked for, plus temporary
-// moves that make the whole thing safe to run.
+// The plan is the shortest one the package can build: a chain of renames
+// (a -> b, b -> c) runs in reverse order and needs no parking at all,
+// and a cycle (a -> b, b -> a) parks a single file.
 //
 // newTempName returns an unused path for parking a file while its original
 // name is needed by another rename. It should return a path in the same
@@ -59,67 +59,111 @@ type Plan []Move
 func Build(moves []Move, newTempName func(original string) string) (Plan, error) {
 	active, err := validate(moves)
 	if err != nil {
-		return nil, err
+		return Plan{}, err
 	}
 
 	if err := checkOverlaps(active); err != nil {
-		return nil, err
+		return Plan{}, err
 	}
 
 	if len(active) == 0 {
 		return Plan{}, nil
 	}
 
-	// fromIndex maps a source path to the index of the move that owns it.
-	// It is the backbone of the whole algorithm: it lets us answer the
-	// question "who currently holds this name?".
-	//
-	// Paths are compared in their cleaned form. "b.txt", "./b.txt" and
-	// "dir/../b.txt" all name the same file, and treating them as different
-	// ones would break the ordering.
-	fromIndex := make(map[string]int, len(active))
+	// srcIndex maps a cleaned source path to the move that owns it, dstIndex
+	// maps a cleaned destination path to the move that will produce it.
+	// "b.txt" and "./b.txt" are the same file, so the raw strings must never
+	// be used as keys.
+	srcIndex := make(map[string]int, len(active))
+	dstIndex := make(map[string]int, len(active))
 	for i, m := range active {
-		fromIndex[filepath.Clean(m.From)] = i
+		srcIndex[filepath.Clean(m.From)] = i
+		dstIndex[filepath.Clean(m.To)] = i
 	}
 
-	// A move is "blocked" when its source file holds a name that another
-	// move wants to use as a destination. Those files have to be moved out
-	// of the way first.
-	blocked := make([]bool, len(active))
-	for _, m := range active {
-		if owner, ok := fromIndex[filepath.Clean(m.To)]; ok {
-			blocked[owner] = true
+	// waiting[i] is the move whose source currently holds the name move i
+	// wants as its destination; move i cannot run before it. -1 means
+	// nobody needs that name and the move can run right away.
+	waiting := make([]int, len(active))
+	for i, m := range active {
+		if owner, ok := srcIndex[filepath.Clean(m.To)]; ok {
+			waiting[i] = owner
+		} else {
+			waiting[i] = -1
 		}
 	}
 
-	plan := make(Plan, 0, len(active)*2)
+	// taken holds every name the plan touches, so a parking name can never
+	// land on one of them.
+	taken := make(map[string]bool, len(active)*2)
+	for _, m := range active {
+		taken[filepath.Clean(m.From)] = true
+		taken[filepath.Clean(m.To)] = true
+	}
 
-	// Phase 1: park every blocked file under a temporary name.
+	done := make([]bool, len(active))
+	chain := make([]Move, 0, len(active))
+	parks := []Move{}
+
+	// Phase 1: the chains.
 	//
-	// Note that this loop only touches the From side. The destination of a
-	// move stays exactly as the caller requested it.
-	for i, m := range active {
-		if !blocked[i] {
+	// A move whose destination nobody needs can run right away, and once it
+	// has run its own source name is free for whoever wants it next.
+	// Following that link from every free move covers every rename outside
+	// a cycle - in reverse order, which is why chains need no parking.
+	for i := range active {
+		if done[i] || waiting[i] != -1 {
 			continue
 		}
 
-		tmp := tempName(m.From, newTempName)
-
-		plan = append(plan, Move{From: m.From, To: tmp})
-
-		// The move now starts at the temporary name.
-		active[i].From = tmp
+		for j := i; j != -1 && !done[j]; j = next(dstIndex, active[j].From) {
+			chain = append(chain, active[j])
+			done[j] = true
+		}
 	}
 
-	// Phase 2: perform the actual renames.
+	// Phase 2: the cycles.
 	//
-	// By now every destination is either free or was just vacated by phase 1,
-	// so these moves can run in any order.
-	for _, m := range active {
-		plan = append(plan, m)
+	// Every move that is still undone waits for another one in a loop, so
+	// no order could get it started. Parking a single file breaks the loop;
+	// the rest then runs as an ordinary chain.
+	for i := range active {
+		if done[i] {
+			continue
+		}
+
+		tmp, err := freshTempName(active[i].From, newTempName, taken)
+		if err != nil {
+			return Plan{}, err
+		}
+
+		// the move now starts at the temporary name, and the name it used
+		// to hold is free for whoever asked for it
+		parked := active[i].From
+		active[i].From = tmp
+		taken[filepath.Clean(tmp)] = true
+
+		parks = append(parks, Move{From: parked, To: tmp})
+
+		for j := next(dstIndex, parked); j != -1 && !done[j]; j = next(dstIndex, active[j].From) {
+			chain = append(chain, active[j])
+			done[j] = true
+		}
 	}
 
-	return plan, nil
+	// the parking moves go first, so a caller that stops early can tell
+	// from Parks whether files sit under temporary names
+	return Plan{Moves: append(parks, chain...), Parks: len(parks)}, nil
+}
+
+// next returns the move that wants name as its destination, the one that
+// can run once name has been vacated. -1 when nobody wants it.
+func next(dstIndex map[string]int, name string) int {
+	if j, ok := dstIndex[filepath.Clean(name)]; ok {
+		return j
+	}
+
+	return -1
 }
 
 // validate drops no-op moves and rejects requests that cannot be expressed.
@@ -198,4 +242,27 @@ func tempName(original string, newTempName func(string) string) string {
 	dir := filepath.Dir(original)
 
 	return filepath.Join(dir, ".bulk-rename-tmp-"+filepath.Base(original))
+}
+
+// freshTempName returns a parking name that the plan does not touch already.
+//
+// A file parked on a requested destination would be overwritten by the very
+// rename asking for that name, so a colliding name is never used.
+func freshTempName(original string, newTempName func(string) string, taken map[string]bool) (string, error) {
+	name := tempName(original, newTempName)
+
+	if !taken[filepath.Clean(name)] {
+		return name, nil
+	}
+
+	// the first idea is taken; numbered variants next to it keep the file
+	// in its directory without asking the caller again
+	for n := 2; n < 100; n++ {
+		numbered := fmt.Sprintf("%s-%d", name, n)
+		if !taken[filepath.Clean(numbered)] {
+			return numbered, nil
+		}
+	}
+
+	return "", fmt.Errorf("rename: no free temporary name next to %q", original)
 }

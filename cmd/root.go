@@ -632,7 +632,7 @@ func applyMoves(cmd *cobra.Command, moves []rename.Move) error {
 		return err
 	}
 
-	if len(plan) == 0 {
+	if len(plan.Moves) == 0 {
 		return nil
 	}
 
@@ -641,12 +641,12 @@ func applyMoves(cmd *cobra.Command, moves []rename.Move) error {
 		return err
 	}
 
-	for _, step := range plan {
+	for i, step := range plan.Moves {
 		if err := m.move(step.From, step.To); err != nil {
-			// The extra moves in the plan are the parked files. When the
-			// run aborts they stay under their temporary names, and a
-			// hidden file is the kind of thing nobody looks for.
-			if len(plan) > len(moves) {
+			// The parking moves run first. When the run stops after one of
+			// them, files are sitting under temporary names, and a hidden
+			// file is the kind of thing nobody looks for.
+			if i > 0 && plan.Parks > 0 {
 				fmt.Fprintln(os.Stderr, "bulk-rename: the run stopped early, files parked for it stay under .bulk-rename-tmp-* names")
 			}
 
