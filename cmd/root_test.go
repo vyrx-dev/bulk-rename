@@ -571,6 +571,32 @@ func TestPassthroughCleansAllSources(t *testing.T) {
 	}
 }
 
+// capturedStdout collects everything written to os.Stdout during the test.
+// The returned function drains and returns it.
+func capturedStdout(t *testing.T) func() string {
+	t.Helper()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	old := os.Stdout
+	os.Stdout = w
+	t.Cleanup(func() { os.Stdout = old })
+
+	return func() string {
+		w.Close()
+
+		data, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return string(data)
+	}
+}
+
 func TestAbortedPlanNotesParkedFiles(t *testing.T) {
 	dir := t.TempDir()
 	chdir(t, dir)
@@ -593,5 +619,42 @@ func TestAbortedPlanNotesParkedFiles(t *testing.T) {
 
 	if out := stderr(); !strings.Contains(out, "parked") {
 		t.Errorf("stderr = %q, want a note about parked files", out)
+	}
+}
+
+func TestDryRun(t *testing.T) {
+	dir := t.TempDir()
+	chdir(t, dir)
+
+	os.WriteFile("s1", []byte("A"), 0o644)
+	os.WriteFile("s2", []byte("B"), 0o644)
+
+	stdout := capturedStdout(t)
+
+	pipedStdin(t, "s1\ts2\ns2\ts1\n")
+
+	if err := run(t, "--dry-run"); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(stdout()), "\n")
+
+	// the whole plan, every move the run would have made
+	if len(lines) != 4 {
+		t.Fatalf("the dry run printed %d lines, want 4: %q", len(lines), lines)
+	}
+
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "mv -- ") {
+			t.Errorf("line %q does not look like an mv call", line)
+		}
+	}
+
+	// and nothing actually moved
+	for name, want := range map[string]string{"s1": "A", "s2": "B"} {
+		got, err := os.ReadFile(name)
+		if err != nil || string(got) != want {
+			t.Errorf("%s was changed by a dry run", name)
+		}
 	}
 }

@@ -44,6 +44,7 @@ var ownFlags = map[string]bool{
 	"null":       true,
 	"createdirs": true,
 	"cleandirs":  true,
+	"dry-run":    true,
 	"version":    true,
 }
 
@@ -69,6 +70,7 @@ supported. bulk-rename additionally understands:
   -p, --processor  rename the files through an external command
       --createdirs create missing directories on the fly
       --cleandirs  remove directories that became empty after the move
+      --dry-run    print the moves instead of running them
 
 Examples:
 
@@ -134,6 +136,7 @@ Examples:
 	flags.BoolP("null", "0", false, "read NUL-separated names from stdin (as from find -print0)")
 	flags.Bool("createdirs", false, "create missing directories")
 	flags.Bool("cleandirs", false, "cleanup directories that became empty in the process")
+	flags.Bool("dry-run", false, "print the moves instead of running them")
 
 	// These three take their value only optionally, "mv --backup" and
 	// "mv --backup=numbered" are both valid. pflag can do that as soon as
@@ -536,6 +539,10 @@ func runPassthrough(cmd *cobra.Command) error {
 		return err
 	}
 
+	if m.dryRun {
+		return m.mv(args...)
+	}
+
 	if m.createDirs {
 		if err := prepareDestination(cmd, args); err != nil {
 			return err
@@ -591,7 +598,7 @@ func applyMoves(cmd *cobra.Command, moves []rename.Move) error {
 
 	// Pruning waits until the whole plan ran: a directory that is empty
 	// halfway through may still be the target of a later move.
-	if m.cleanDirs {
+	if m.cleanDirs && !m.dryRun {
 		for _, mv := range moves {
 			if err := pruneEmptyDirs(mv.From, mv.To); err != nil {
 				return err
@@ -605,6 +612,7 @@ func applyMoves(cmd *cobra.Command, moves []rename.Move) error {
 // mover executes the individual moves of a plan.
 type mover struct {
 	mvFlags    []string
+	dryRun     bool
 	createDirs bool
 	cleanDirs  bool
 }
@@ -612,6 +620,11 @@ type mover struct {
 // newMover reads the move options once, instead of looking them up again
 // for every single move.
 func newMover(cmd *cobra.Command) (*mover, error) {
+	dryRun, err := cmd.Flags().GetBool("dry-run")
+	if err != nil {
+		return nil, err
+	}
+
 	createDirs, err := cmd.Flags().GetBool("createdirs")
 	if err != nil {
 		return nil, err
@@ -624,9 +637,26 @@ func newMover(cmd *cobra.Command) (*mover, error) {
 
 	return &mover{
 		mvFlags:    mvFlagArgs(cmd),
+		dryRun:     dryRun,
 		createDirs: createDirs,
 		cleanDirs:  cleanDirs,
 	}, nil
+}
+
+// mv makes one call to mv, or, in a dry run, prints the call instead.
+func (m *mover) mv(args ...string) error {
+	if m.dryRun {
+		full := make([]string, 0, len(m.mvFlags)+len(args)+2)
+		full = append(full, "mv")
+		full = append(full, m.mvFlags...)
+		full = append(full, "--")
+		full = append(full, args...)
+
+		fmt.Println(strings.Join(full, " "))
+		return nil
+	}
+
+	return runMV(m.mvFlags, args...)
 }
 
 // move moves src to dest, creating missing directories on the way.
@@ -635,13 +665,13 @@ func (m *mover) move(src, dest string) error {
 		return nil
 	}
 
-	if m.createDirs {
+	if m.createDirs && !m.dryRun {
 		if err := createParentDirs(dest); err != nil {
 			return err
 		}
 	}
 
-	return runMV(m.mvFlags, src, dest)
+	return m.mv(src, dest)
 }
 
 // mvFlagArgs returns the mv flags the user gave us.
