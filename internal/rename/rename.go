@@ -49,10 +49,11 @@ type Plan struct {
 // (a -> b, b -> c) runs in reverse order and needs no parking at all,
 // and a cycle (a -> b, b -> a) parks a single file.
 //
-// newTempName returns an unused path for parking a file while its original
-// name is needed by another rename. It should return a path in the same
-// directory as the original file, so that the later rename stays on the same
-// filesystem. When it is nil, a name next to the original file is used.
+// newTempName returns a path for parking a file while the cycle it belongs
+// to is broken. It should return a path in the same directory as the original
+// file, so that the later rename stays on the same filesystem. A name the
+// plan already uses is never taken, whatever the callback returns. When it is
+// nil, a name next to the original file is used.
 //
 // Build returns an error when the request is ambiguous, for example when two
 // renames target the same file.

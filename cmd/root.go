@@ -339,10 +339,7 @@ func readNull(r io.Reader) ([]string, error) {
 	}
 }
 
-// listDir lists a directory.
-//
-// This used to shell out to ls and parse the output, which broke on names
-// with spaces and made ls a hard dependency. os.ReadDir does it properly.
+// listDir lists a directory, dotfiles included.
 func listDir(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -537,9 +534,8 @@ func runProcessor(cmd *cobra.Command, files []string, proc []string) error {
 		return err
 	}
 
-	// stderr of the processor goes straight to our stderr. The old code used
-	// CombinedOutput, which mixes stderr into the result, and a warning
-	// printed by the processor then ended up being read as a file name.
+	// the processor's stderr goes to our stderr: it must never be mistaken
+	// for a file name
 	child.Stderr = os.Stderr
 
 	if err := child.Start(); err != nil {
@@ -675,8 +671,7 @@ type mover struct {
 	cleanDirs  bool
 }
 
-// newMover reads the move options once, instead of looking them up again
-// for every single move.
+// newMover reads the move options for this run.
 func newMover(cmd *cobra.Command) (*mover, error) {
 	dryRun, err := cmd.Flags().GetBool("dry-run")
 	if err != nil {
@@ -734,9 +729,8 @@ func (m *mover) move(src, dest string) error {
 
 // mvFlagArgs returns the mv flags the user gave us.
 //
-// The flags are rebuilt from the parsed command instead of being filtered
-// out of os.Args. Filtering the raw arguments is fragile, "-e=vim" is a
-// single argument and would never be found by a filter that looks for "-e".
+// They are rebuilt from the parsed command rather than filtered out of
+// os.Args: "-e=vim" is a single argument, so a string filter would miss it.
 func mvFlagArgs(cmd *cobra.Command) []string {
 	args := []string{}
 
@@ -793,10 +787,8 @@ func runMV(flags []string, args ...string) error {
 	return cmd.Run()
 }
 
-// mvBinary looks for mv.
-//
-// TODO the old code hardcoded /usr/bin/mv, which does not exist on every
-// system (NixOS for example). Looking it up in the PATH is the portable way.
+// mvBinary returns the mv binary to use: $BULK_RENAME_MV when set,
+// otherwise the mv found in the PATH.
 func mvBinary() (string, error) {
 	if custom, ok := os.LookupEnv("BULK_RENAME_MV"); ok {
 		return custom, nil
@@ -849,7 +841,7 @@ func cleanup(args []string) error {
 
 	dest := args[len(args)-1]
 
-	// every source may leave an empty directory behind, not just the first
+	// every source may leave an empty directory behind
 	for _, src := range args[:len(args)-1] {
 		if err := pruneEmptyDirs(src, dest); err != nil {
 			return err
@@ -860,9 +852,6 @@ func cleanup(args []string) error {
 }
 
 // createParentDirs creates the directory that will hold dest.
-//
-// The old code trimmed a trailing slash before taking the parent, which
-// meant that a destination like "newdir/" never got its directory.
 func createParentDirs(dest string) error {
 	dir := filepath.Dir(dest)
 
@@ -878,10 +867,6 @@ func createParentDirs(dest string) error {
 //
 // The walk stops at the working directory, so nothing outside of the tree
 // the user is working in can be removed.
-//
-// TODO the old code split the path on "/" and joined the parts again, which
-// dropped the leading slash of absolute paths. The cleanup did nothing at
-// all for them. filepath.Dir fixes that.
 func pruneEmptyDirs(src, dest string) error {
 	wd, err := os.Getwd()
 	if err != nil {
